@@ -6,7 +6,7 @@ import {
   type VoiceConnection,
 } from "@discordjs/voice";
 import type { Guild, GuildTextBasedChannel, VoiceBasedChannel } from "discord.js";
-import prism from "prism-media";
+import OpusScript from "opusscript";
 import { BYTES_PER_SECOND_48K_STEREO, rms, toWhisperPcm, wav } from "./audio.js";
 import { config } from "./config.js";
 import { LANGUAGES } from "./languages.js";
@@ -92,9 +92,13 @@ export class Session {
     const opus = this.connection.receiver.subscribe(userId, {
       end: { behavior: EndBehaviorType.AfterSilence, duration: config.silenceMs },
     });
-    const decoder = new prism.opus.Decoder({ rate: 48000, channels: 2, frameSize: 960 });
+    // Decode packet by packet: a stream decoder dies on the first bad packet (they happen
+    // when someone joins or the call's encryption keys change), and the person would stop
+    // being transcribed. Here a bad packet is just skipped.
+    const decoder = new OpusScript(48000, 2, OpusScript.Application.AUDIO);
     const chunks: Buffer[] = [];
     let bytes = 0;
+    let bad = 0;
     const maxBytes = config.maxPhraseS * BYTES_PER_SECOND_48K_STEREO;
 
     const flush = () => {
@@ -105,21 +109,31 @@ export class Session {
       this.handle(userId, pcm);
     };
 
-    decoder.on("data", (d: Buffer) => {
-      chunks.push(d);
-      bytes += d.length;
+    opus.on("data", (packet: Buffer) => {
+      let pcm: Buffer;
+      try {
+        pcm = Buffer.from(decoder.decode(packet));
+      } catch {
+        bad++;
+        return;
+      }
+      chunks.push(pcm);
+      bytes += pcm.length;
       if (bytes >= maxBytes) flush(); // long monologue: caption it in pieces
     });
-    decoder.on("error", (e) => log("opus decode error:", e.message));
     opus.on("error", (e) => log("receive error:", e.message));
-    opus.pipe(decoder);
-    opus.once("end", () => {
-      decoder.end();
-    });
-    decoder.once("end", () => {
+
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (bad) log(`skipped ${bad} bad audio packet(s)`);
       flush();
+      decoder.delete();
       this.listening.delete(userId);
-    });
+    };
+    opus.once("end", finish);
+    opus.once("close", finish); // also when the stream is destroyed without ending
   }
 
   private handle(userId: string, stereo48k: Buffer): void {
