@@ -54,6 +54,8 @@ Install-Zip (Get-ReleaseAsset 'ggml-org/llama.cpp' $lPattern) (Join-Path $engine
 Write-Host 'models'
 $wModel = @{ small = 'ggml-small-q5_1.bin'; turbo = 'ggml-large-v3-turbo-q5_0.bin' }[$Whisper]
 Install-File "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$wModel" (Join-Path $models $wModel)
+# Silero voice detector: skips audio with no speech. Without it, whisper can loop for 30 s on a 2 s clip of noise.
+Install-File 'https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin' (Join-Path $models 'ggml-silero-v5.1.2.bin')
 $lUrl = @{
     gemma = 'https://huggingface.co/unsloth/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf'
     qwen  = 'https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf'

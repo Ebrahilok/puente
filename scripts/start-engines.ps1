@@ -28,9 +28,14 @@ function Find-Model($filter) {
 $whisperExe = Find-Exe 'whisper-server.exe'
 $llamaExe = Find-Exe 'llama-server.exe'
 $wModel = Find-Model (@{ small = 'ggml-small*.bin'; turbo = 'ggml-large-v3-turbo*.bin' }[$Whisper])
+# -nf: no retries on unsure results. -sns: no [music]-style tokens. --vad: skip clips without speech
+# (measured: a 2 s noise clip took 28-35 s without it, 0.09 s with it).
+$whisperExtra = @('-nf', '-sns')
+$vad = Get-ChildItem $models -Filter 'ggml-silero-*.bin' | Select-Object -First 1
+if ($vad) { $whisperExtra += @('--vad', '-vm', "`"$($vad.FullName)`"") } else { Write-Warning 'No voice detector model: run setup-windows.ps1 again. Noise can stall whisper.' }
 $lModel = Find-Model '*.gguf'
 
-Start-Process $whisperExe -ArgumentList @('-m', "`"$wModel`"", '--host', '127.0.0.1', '--port', '8178', '-t', $Threads, '-nt', '-ac', '768')
+Start-Process $whisperExe -ArgumentList @('-m', "`"$wModel`"", '--host', '127.0.0.1', '--port', '8178', '-t', $Threads, '-nt', '-ac', '768') + $whisperExtra
 Start-Process $llamaExe -ArgumentList @('-m', "`"$lModel`"", '--host', '127.0.0.1', '--port', '8179', '-ngl', '99', '-c', '4096', '--alias', 'local')
 Write-Host "whisper-server: $(Split-Path $wModel -Leaf) on http://127.0.0.1:8178"
 Write-Host "llama-server:   $(Split-Path $lModel -Leaf) on http://127.0.0.1:8179"
