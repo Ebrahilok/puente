@@ -15,7 +15,8 @@ import { getLanguage } from "./store.js";
 import { transcribe } from "./stt.js";
 import { translate } from "./translate.js";
 
-const MIN_SPEECH_S = 0.4; // shorter clips are clicks and coughs
+const MIN_SPEECH_S = 0.6; // shorter clips are clicks, breaths and game sounds (seen: many 0.5 s clips with no words)
+const MAX_WAIT_MS = 8_000; // drop audio that waited longer than this for whisper
 const MIN_RMS = 0.004; // quieter clips are background noise
 const stt = new Serial(); // shared: one whisper-server for the whole bot
 
@@ -147,12 +148,22 @@ export class Session {
     void this.ordered.run(async () => {
       const langs = [...this.languages()];
       let t0 = 0;
-      const { text: original, lang: from } = await stt.run(() => {
+      const result = await stt.run(async () => {
         t0 = Date.now();
+        // In a live call a caption this late is useless, and skipping it stops the delay from snowballing.
+        if (t0 - queued > MAX_WAIT_MS) return null;
         return transcribe(wav(pcm), langs);
       });
-      if (!original) return undefined;
       const t1 = Date.now();
+      if (!result) {
+        log(`${speaker}: dropped ${seconds.toFixed(1)}s of audio that waited ${t0 - queued}ms (queue too long)`);
+        return undefined;
+      }
+      const { text: original, lang: from } = result;
+      if (!original) {
+        log(`${speaker}: ${seconds.toFixed(1)}s of noise, nothing said | waited ${t0 - queued}ms | stt ${t1 - t0}ms`);
+        return undefined;
+      }
       const targets = langs.filter((l) => l !== from);
       const results = await Promise.all(
         targets.map(async (to) => [to, await translate(original, from, to)] as const),

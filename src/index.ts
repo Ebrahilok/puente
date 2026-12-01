@@ -9,13 +9,15 @@ import {
   Routes,
   SlashCommandBuilder,
   type ChatInputCommandInteraction,
+  type Guild,
   type GuildTextBasedChannel,
+  type VoiceBasedChannel,
 } from "discord.js";
 import { generateDependencyReport } from "@discordjs/voice";
 import { config } from "./config.js";
 import { LANGUAGES, label } from "./languages.js";
 import { Session, log } from "./session.js";
-import { getLanguage, setLanguage } from "./store.js";
+import { getCalls, getLanguage, setCall, setLanguage } from "./store.js";
 
 const command = new SlashCommandBuilder()
   .setName("puente")
@@ -62,7 +64,36 @@ client.once(Events.ClientReady, async (c) => {
     : Routes.applicationCommands(config.clientId);
   await rest.put(route, { body: [command.toJSON()] });
   log(`slash commands registered ${config.guildId ? "on one server" : "globally"}`);
+
+  // Rejoin calls that were being translated before a restart, if people are still in them.
+  for (const [guildId, call] of Object.entries(getCalls())) {
+    try {
+      const guild = await c.guilds.fetch(guildId);
+      const voice = await guild.channels.fetch(call.voice);
+      const text = await guild.channels.fetch(call.text);
+      if (!voice?.isVoiceBased() || !text?.isTextBased() || !voice.members.some((m) => !m.user.bot)) {
+        setCall(guildId, null);
+        continue;
+      }
+      await openSession(guild, voice, text as GuildTextBasedChannel);
+      log(`rejoined ${voice.name} after a restart`);
+    } catch (e) {
+      log(`could not rejoin the call in ${guildId}:`, e);
+      setCall(guildId, null);
+    }
+  }
 });
+
+async function openSession(guild: Guild, voice: VoiceBasedChannel, text: GuildTextBasedChannel): Promise<Session> {
+  sessions.get(guild.id)?.stop();
+  const session = new Session(guild, voice, text, () => {
+    if (sessions.get(guild.id) === session) sessions.delete(guild.id);
+  });
+  sessions.set(guild.id, session);
+  setCall(guild.id, { voice: voice.id, text: text.id });
+  await session.ready();
+  return session;
+}
 
 client.on(Events.InteractionCreate, async (i) => {
   if (!i.isChatInputCommand() || i.commandName !== "puente" || !i.inCachedGuild()) return;
@@ -80,6 +111,7 @@ client.on(Events.InteractionCreate, async (i) => {
 client.on(Events.VoiceStateUpdate, (oldState) => {
   const s = sessions.get(oldState.guild.id);
   if (s && oldState.channelId === s.voice.id && s.voice.members.filter((m) => !m.user.bot).size === 0) {
+    setCall(oldState.guild.id, null);
     s.stop();
   }
 });
@@ -102,6 +134,7 @@ async function handle(i: ChatInputCommandInteraction<"cached">): Promise<void> {
 
   if (sub === "stop") {
     const s = sessions.get(i.guildId);
+    setCall(i.guildId, null);
     s?.stop();
     await i.reply({ content: s ? "Left the call. 👋" : "I'm not in a call.", flags: MessageFlags.Ephemeral });
     return;
@@ -146,12 +179,7 @@ async function handle(i: ChatInputCommandInteraction<"cached">): Promise<void> {
   }
 
   await i.deferReply();
-  sessions.get(i.guildId)?.stop();
-  const session = new Session(i.guild, voice, text, () => {
-    if (sessions.get(i.guildId) === session) sessions.delete(i.guildId);
-  });
-  sessions.set(i.guildId, session);
-  await session.ready();
+  await openSession(i.guild, voice, text);
 
   const missingLang = voice.members.filter((m) => !m.user.bot && !getLanguage(i.guildId, m.id)).map((m) => m.displayName);
   await i.editReply(

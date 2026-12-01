@@ -36,3 +36,24 @@ export function setLanguage(guildId: string, userId: string, lang: string | null
   else delete p[`${guildId}:${userId}`];
   save();
 }
+
+// Active calls, so a restarted bot can rejoin them: guildId -> channel ids.
+type Calls = Record<string, { voice: string; text: string }>;
+const callsFile = () => join(config.dataDir, "calls.json");
+
+export function getCalls(): Calls {
+  try {
+    return JSON.parse(readFileSync(callsFile(), "utf8")) as Calls;
+  } catch {
+    return {};
+  }
+}
+
+export function setCall(guildId: string, call: { voice: string; text: string } | null): void {
+  const c = getCalls();
+  if (call) c[guildId] = call;
+  else delete c[guildId];
+  mkdirSync(config.dataDir, { recursive: true });
+  writeFileSync(callsFile() + ".tmp", JSON.stringify(c, null, 2));
+  renameSync(callsFile() + ".tmp", callsFile());
+}
