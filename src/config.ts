@@ -14,6 +14,8 @@ export const config = {
   llmUrl: (process.env.LLM_URL ?? "http://127.0.0.1:8179/v1").replace(/\/$/, ""),
   llmModel: process.env.LLM_MODEL ?? "local",
   llmApiKey: process.env.LLM_API_KEY || undefined,
+  // Extra context for the translator, e.g. where people are from and the slang they use.
+  translationNotes: process.env.TRANSLATION_NOTES ?? "",
   silenceMs: num("SILENCE_MS", 700),
   maxPhraseS: num("MAX_PHRASE_S", 12),
   dataDir: process.env.DATA_DIR ?? "data",

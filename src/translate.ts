@@ -1,14 +1,15 @@
 import { config } from "./config.js";
 import { ENGLISH_NAMES } from "./languages.js";
 
-export function prompt(from: string, to: string): string {
+export function prompt(from: string, to: string, notes = config.translationNotes): string {
   const f = ENGLISH_NAMES[from] ?? from;
   const t = ENGLISH_NAMES[to] ?? to;
   return (
     `You translate live voice chat between friends from ${f} to ${t}. ` +
     `The text is an automatic transcript of casual speech, so it may have small errors, slang or gaming terms. ` +
     `Translate the meaning naturally, keeping the tone, slang and swearing. Keep names as they are. ` +
-    `Reply with the ${t} translation only: no quotes, notes or explanations.`
+    `Reply with the ${t} translation only: no quotes, notes or explanations.` +
+    (notes ? ` About the speakers: ${notes}` : "")
   );
 }
 
