@@ -1,6 +1,12 @@
 # Starts whisper-server (port 8178) and llama-server (port 8179) with the models from setup-windows.ps1.
 # Each opens in its own window; close the windows to stop them.
-param([int]$Threads = [Math]::Max(1, [Environment]::ProcessorCount / 2))
+# -ac 768 makes whisper look at 15 s of audio instead of 30 s: about 2x faster with the same text
+# (measured on an i7-10700F). Keep MAX_PHRASE_S below 15.
+# -Whisper turbo: more accurate, but ~9 s per phrase on a CPU; only worth it with a GPU build.
+param(
+    [ValidateSet('small', 'turbo')] [string]$Whisper = 'small',
+    [int]$Threads = [Math]::Max(1, [Environment]::ProcessorCount / 2)
+)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $models = Join-Path $root 'models'
@@ -17,12 +23,12 @@ function Find-Model($filter) {
     $f.FullName
 }
 
-$whisper = Find-Exe 'whisper-server.exe'
-$llama = Find-Exe 'llama-server.exe'
-$wModel = Find-Model 'ggml-*.bin'
+$whisperExe = Find-Exe 'whisper-server.exe'
+$llamaExe = Find-Exe 'llama-server.exe'
+$wModel = Find-Model (@{ small = 'ggml-small*.bin'; turbo = 'ggml-large-v3-turbo*.bin' }[$Whisper])
 $lModel = Find-Model '*.gguf'
 
-Start-Process $whisper -ArgumentList @('-m', "`"$wModel`"", '--host', '127.0.0.1', '--port', '8178', '-t', $Threads, '-nt')
-Start-Process $llama -ArgumentList @('-m', "`"$lModel`"", '--host', '127.0.0.1', '--port', '8179', '-ngl', '99', '-c', '4096', '--alias', 'local')
+Start-Process $whisperExe -ArgumentList @('-m', "`"$wModel`"", '--host', '127.0.0.1', '--port', '8178', '-t', $Threads, '-nt', '-ac', '768')
+Start-Process $llamaExe -ArgumentList @('-m', "`"$lModel`"", '--host', '127.0.0.1', '--port', '8179', '-ngl', '99', '-c', '4096', '--alias', 'local')
 Write-Host "whisper-server: $(Split-Path $wModel -Leaf) on http://127.0.0.1:8178"
 Write-Host "llama-server:   $(Split-Path $lModel -Leaf) on http://127.0.0.1:8179"
