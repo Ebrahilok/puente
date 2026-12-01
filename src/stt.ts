@@ -20,10 +20,28 @@ function normalize(s: string): string {
   return s.toLowerCase().replace(/[\p{P}\p{S}]/gu, "").replace(/\s+/g, " ").trim();
 }
 
-/** True if the text is empty, a bracketed sound tag like "[music]", or a known hallucination. */
+/**
+ * True if the text is the same few words over and over: Whisper sometimes loops like this
+ * on unclear audio ("no no no no no no..." or a phrase repeated until the limit).
+ */
+export function isLoop(text: string): boolean {
+  const w = normalize(text).split(" ").filter(Boolean);
+  for (let n = 1; n <= 4; n++) {
+    for (let i = 0; i + n * 4 <= w.length; i++) {
+      const gram = w.slice(i, i + n).join(" ");
+      let k = 1;
+      while (w.slice(i + k * n, i + (k + 1) * n).join(" ") === gram) k++;
+      if (k >= (n === 1 ? 6 : 4)) return true;
+    }
+  }
+  return w.length >= 12 && new Set(w).size / w.length < 0.3;
+}
+
+/** True if the text is empty, a bracketed sound tag like "[music]", a known hallucination or a loop. */
 export function isNoise(text: string): boolean {
   const t = text.trim();
   if (!t) return true;
+  if (isLoop(t)) return true;
   if (/^[\[(（*♪].*[\])）*♪]$/.test(t)) return true;
   const n = normalize(t);
   if (!n) return true;
@@ -46,13 +64,13 @@ export function pickLanguage(probs: Record<string, number>, expected: string[]):
   return ranked.find(([l]) => expected.includes(l))?.[0] ?? expected[0];
 }
 
-async function inference(wavFile: Buffer, language: string) {
+async function inference(url: string, wavFile: Buffer, language: string) {
   const form = new FormData();
   form.append("file", new Blob([new Uint8Array(wavFile)], { type: "audio/wav" }), "audio.wav");
   form.append("language", language);
   form.append("response_format", "verbose_json");
   form.append("temperature", "0");
-  const res = await fetch(`${config.whisperUrl}/inference`, { method: "POST", body: form });
+  const res = await fetch(`${url}/inference`, { method: "POST", body: form });
   if (!res.ok) throw new Error(`whisper-server ${res.status}: ${await res.text()}`);
   const body = (await res.json()) as { text?: string; language_probabilities?: Record<string, number> };
   return { text: (body.text ?? "").replace(/\s+/g, " ").trim(), probs: body.language_probabilities ?? {} };
@@ -62,10 +80,14 @@ async function inference(wavFile: Buffer, language: string) {
  * Sends a WAV to whisper.cpp's whisper-server, detecting the spoken language.
  * `expected` are the languages people in the call use. Returns text "" if nothing useful was said.
  */
-export async function transcribe(wavFile: Buffer, expected: string[]): Promise<{ text: string; lang: string }> {
-  let { text, probs } = await inference(wavFile, "auto");
+export async function transcribe(
+  wavFile: Buffer,
+  expected: string[],
+  url = config.whisperUrls[0],
+): Promise<{ text: string; lang: string }> {
+  let { text, probs } = await inference(url, wavFile, "auto");
   const detected = Object.entries(probs).sort((a, b) => b[1] - a[1])[0]?.[0];
   const lang = pickLanguage(probs, expected) ?? "en";
-  if (detected && lang !== detected) ({ text } = await inference(wavFile, lang)); // rare: redo in the right language
+  if (detected && lang !== detected) ({ text } = await inference(url, wavFile, lang)); // rare: redo in the right language
   return { text: isNoise(text) ? "" : text, lang };
 }

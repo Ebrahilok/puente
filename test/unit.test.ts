@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { rms, toWhisperPcm, wav } from "../src/audio.js";
-import { LineSink, Ordered, Serial } from "../src/queue.js";
-import { isNoise, pickLanguage } from "../src/stt.js";
+import { LineSink, Ordered, Pool, Serial } from "../src/queue.js";
+import { isLoop, isNoise, pickLanguage } from "../src/stt.js";
 import { clean, notesFor, passThrough, tooLong } from "../src/translate.js";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -171,4 +171,33 @@ describe("translation guards", () => {
     expect(notesFor("en", "es", env)).toEqual(["How to write the translation: Mexican Spanish"]);
     expect(notesFor("en", "fr", env)).toEqual([]);
   });
+});
+
+describe("Pool", () => {
+  it("runs one job per resource and lets the others continue past a stuck one", async () => {
+    const pool = new Pool(["a", "b"]);
+    const used: string[] = [];
+    let release!: () => void;
+    const stuck = pool.run((r) => { used.push(r); return new Promise<void>((res) => (release = res)); });
+    const quick = [1, 2, 3].map(() => pool.run(async (r) => { used.push(r); }));
+    await Promise.all(quick);
+    expect(used).toEqual(["a", "b", "b", "b"]);
+    release();
+    await stuck;
+  });
+});
+
+describe("whisper loops", () => {
+  it.each([
+    "no no no no no no no",
+    "I'm going to go. I'm going to go. I'm going to go. I'm going to go.",
+    "vamos vamos vamos vamos vamos vamos vamos",
+  ])("drops %j", (t) => {
+    expect(isLoop(t)).toBe(true);
+    expect(isNoise(t)).toBe(true);
+  });
+  it.each(["no no no, wait", "Okay guys, I'm going to push mid, cover me from the left side", "sí sí, ya voy"])(
+    "keeps %j",
+    (t) => expect(isLoop(t)).toBe(false),
+  );
 });

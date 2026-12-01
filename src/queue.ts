@@ -71,3 +71,28 @@ export class Serial {
     return p;
   }
 }
+
+/**
+ * Runs jobs on a set of resources (e.g. several whisper servers), one job per resource at a time,
+ * in arrival order. If one server gets stuck on a clip, the others keep working.
+ */
+export class Pool<R> {
+  private readonly free: R[];
+  private readonly waiting: ((r: R) => void)[] = [];
+
+  constructor(resources: R[]) {
+    if (!resources.length) throw new Error("Pool needs at least one resource");
+    this.free = [...resources].reverse();
+  }
+
+  async run<T>(job: (resource: R) => Promise<T>): Promise<T> {
+    const r = this.free.pop() ?? (await new Promise<R>((resolve) => this.waiting.push(resolve)));
+    try {
+      return await job(r);
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next(r);
+      else this.free.push(r);
+    }
+  }
+}

@@ -10,7 +10,7 @@ import OpusScript from "opusscript";
 import { BYTES_PER_SECOND_48K_STEREO, rms, toWhisperPcm, wav } from "./audio.js";
 import { config } from "./config.js";
 import { LANGUAGES } from "./languages.js";
-import { LineSink, Ordered, Serial } from "./queue.js";
+import { LineSink, Ordered, Pool } from "./queue.js";
 import { getLanguage } from "./store.js";
 import { transcribe } from "./stt.js";
 import { translate } from "./translate.js";
@@ -18,7 +18,7 @@ import { translate } from "./translate.js";
 const MIN_SPEECH_S = 0.6; // shorter clips are clicks, breaths and game sounds (seen: many 0.5 s clips with no words)
 const MAX_WAIT_MS = 8_000; // drop audio that waited longer than this for whisper
 const MIN_RMS = 0.004; // quieter clips are background noise
-const stt = new Serial(); // shared: one whisper-server for the whole bot
+const stt = new Pool(config.whisperUrls); // shared by all calls: one clip per whisper-server at a time
 
 interface Caption {
   speaker: string;
@@ -148,11 +148,11 @@ export class Session {
     void this.ordered.run(async () => {
       const langs = [...this.languages()];
       let t0 = 0;
-      const result = await stt.run(async () => {
+      const result = await stt.run(async (url) => {
         t0 = Date.now();
         // In a live call a caption this late is useless, and skipping it stops the delay from snowballing.
         if (t0 - queued > MAX_WAIT_MS) return null;
-        return transcribe(wav(pcm), langs);
+        return transcribe(wav(pcm), langs, url);
       });
       const t1 = Date.now();
       if (!result) {
