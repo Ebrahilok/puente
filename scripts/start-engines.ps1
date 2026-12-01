@@ -5,7 +5,8 @@
 # -Whisper turbo: more accurate, but ~9 s per phrase on a CPU; only worth it with a GPU build.
 param(
     [ValidateSet('small', 'turbo')] [string]$Whisper = 'small',
-    [int]$Threads = [Math]::Max(1, [Environment]::ProcessorCount / 2)
+    # 6 threads leave cores free for a game running at the same time (8 was slower while gaming).
+    [int]$Threads = [Math]::Min(6, [Math]::Max(1, [Environment]::ProcessorCount / 2))
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent

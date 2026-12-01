@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { rms, toWhisperPcm, wav } from "../src/audio.js";
 import { LineSink, Ordered, Serial } from "../src/queue.js";
-import { isNoise } from "../src/stt.js";
+import { isNoise, pickLanguage } from "../src/stt.js";
 import { clean } from "../src/translate.js";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -137,5 +137,21 @@ describe("Serial", () => {
     };
     await Promise.all([s.run(job), s.run(job), s.run(async () => { throw new Error("x"); }).catch(() => {}), s.run(job)]);
     expect(max).toBe(1);
+  });
+});
+
+describe("pickLanguage", () => {
+  it("takes the detected language when someone in the call uses it", () => {
+    expect(pickLanguage({ es: 0.6, en: 0.3 }, ["en", "es"])).toBe("es");
+  });
+  it("prefers a call language over an unsure close language (Galician vs Spanish)", () => {
+    expect(pickLanguage({ gl: 0.5, es: 0.4, en: 0.05 }, ["en", "es"])).toBe("es");
+  });
+  it("trusts a very confident detection even if nobody reads that language", () => {
+    expect(pickLanguage({ fr: 0.95, en: 0.03 }, ["en", "es"])).toBe("fr");
+  });
+  it("works with no expected languages or no probabilities", () => {
+    expect(pickLanguage({ de: 0.4 }, [])).toBe("de");
+    expect(pickLanguage({}, ["en"])).toBe("en");
   });
 });

@@ -9,7 +9,7 @@ import {
   Routes,
   SlashCommandBuilder,
   type ChatInputCommandInteraction,
-  type TextChannel,
+  type GuildTextBasedChannel,
 } from "discord.js";
 import { generateDependencyReport } from "@discordjs/voice";
 import { config } from "./config.js";
@@ -24,7 +24,7 @@ const command = new SlashCommandBuilder()
   .addSubcommand((s) =>
     s
       .setName("language")
-      .setDescription("Set the language you speak and read. This also lets the bot transcribe you.")
+      .setDescription("The language you read captions in. Also lets the bot transcribe you (in any language).")
       .addStringOption((o) =>
         o
           .setName("language")
@@ -39,12 +39,12 @@ const command = new SlashCommandBuilder()
   .addSubcommand((s) =>
     s
       .setName("start")
-      .setDescription("Join your voice channel and post translated captions")
+      .setDescription("Join your voice channel and post translated captions in this channel")
       .addChannelOption((o) =>
         o
           .setName("captions")
-          .setDescription("Text channel for the caption threads (default: this channel)")
-          .addChannelTypes(ChannelType.GuildText),
+          .setDescription("Channel for the captions (default: this channel)")
+          .addChannelTypes(ChannelType.GuildText, ChannelType.GuildVoice),
       ),
   )
   .addSubcommand((s) => s.setName("stop").setDescription("Leave the voice channel"))
@@ -95,7 +95,7 @@ async function handle(i: ChatInputCommandInteraction<"cached">): Promise<void> {
       content:
         lang === "off"
           ? "Done. The bot won't transcribe you anymore."
-          : `Done. When you talk in a translated call, the bot transcribes you as ${label(lang)}, and your captions are in the ${label(lang)} thread.`,
+          : `Done. Captions get translated into ${label(lang)} for you. Speak any language you like: the bot detects it sentence by sentence.`,
     });
     return;
   }
@@ -117,7 +117,7 @@ async function handle(i: ChatInputCommandInteraction<"cached">): Promise<void> {
       .filter((m) => !m.user.bot)
       .map((m) => {
         const l = getLanguage(i.guildId, m.id);
-        return `- ${m.displayName}: ${l ? label(l) : "not transcribed (no `/puente language` set)"}`;
+        return `- ${m.displayName}: ${l ? `reads ${label(l)}` : "not transcribed (no `/puente language` set)"}`;
       });
     await i.reply({ content: `In **${s.voice.name}**, captions in ${s.text}:\n${lines.join("\n")}`, flags: MessageFlags.Ephemeral });
     return;
@@ -129,16 +129,16 @@ async function handle(i: ChatInputCommandInteraction<"cached">): Promise<void> {
     await i.reply({ content: "Join a voice channel first.", flags: MessageFlags.Ephemeral });
     return;
   }
-  const text = (i.options.getChannel("captions") ?? i.channel) as TextChannel | null;
-  if (!text || text.type !== ChannelType.GuildText) {
-    await i.reply({ content: "Pick a normal text channel for the captions with the `captions` option.", flags: MessageFlags.Ephemeral });
+  const text = (i.options.getChannel("captions") ?? i.channel) as GuildTextBasedChannel | null;
+  if (!text || (text.type !== ChannelType.GuildText && text.type !== ChannelType.GuildVoice)) {
+    await i.reply({ content: "Pick a text channel (or a voice channel's chat) with the `captions` option.", flags: MessageFlags.Ephemeral });
     return;
   }
   const me = i.guild.members.me!;
   const missing = [
     [voice.permissionsFor(me).has(PermissionFlagsBits.Connect), `Connect in ${voice}`],
-    [text.permissionsFor(me).has(PermissionFlagsBits.CreatePublicThreads), `Create Public Threads in ${text}`],
-    [text.permissionsFor(me).has(PermissionFlagsBits.SendMessagesInThreads), `Send Messages in Threads in ${text}`],
+    [text.permissionsFor(me).has(PermissionFlagsBits.ViewChannel), `View Channel in ${text}`],
+    [text.permissionsFor(me).has(PermissionFlagsBits.SendMessages), `Send Messages in ${text}`],
   ].filter(([ok]) => !ok);
   if (missing.length) {
     await i.reply({ content: `I'm missing permissions: ${missing.map(([, p]) => p).join(", ")}.`, flags: MessageFlags.Ephemeral });
@@ -155,7 +155,7 @@ async function handle(i: ChatInputCommandInteraction<"cached">): Promise<void> {
 
   const missingLang = voice.members.filter((m) => !m.user.bot && !getLanguage(i.guildId, m.id)).map((m) => m.displayName);
   await i.editReply(
-    `🎙️ **Translating ${voice}.** Captions go to one thread per language in ${text}.\n` +
+    `🎙️ **Translating ${voice}.** Captions go to ${text}: who spoke, what they said, and a translation for each language in the call.\n` +
       `Only people who ran \`/puente language\` are transcribed. Audio isn't saved: it goes to the speech and translation servers and is then discarded.` +
       (missingLang.length ? `\nNot transcribed yet: ${missingLang.join(", ")}. Run \`/puente language\` to join in.` : ""),
   );

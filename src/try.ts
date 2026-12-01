@@ -1,5 +1,5 @@
 // Tests the speech + translation servers without Discord:
-//   npm run try -- <file.wav> <from> <to>
+//   npm run try -- <file.wav> <lang1> <lang2>   (the spoken language is detected; it is translated into the other)
 // The WAV can be any format ffmpeg reads; it is converted to 16 kHz mono first.
 import { execFileSync } from "node:child_process";
 import { transcribe } from "./stt.js";
@@ -14,10 +14,11 @@ const audio = execFileSync("ffmpeg", ["-v", "error", "-i", file, "-ar", "16000",
   maxBuffer: 1 << 28,
 });
 const t0 = Date.now();
-const text = await transcribe(audio, from);
+const { text, lang } = await transcribe(audio, [from, to]);
 const t1 = Date.now();
-console.log(`[${from}] ${text}   (stt ${t1 - t0} ms)`);
+console.log(`[${lang}] ${text}   (stt ${t1 - t0} ms)`);
 if (text) {
-  const out = await translate(text, from, to);
-  console.log(`[${to}] ${out}   (translate ${Date.now() - t1} ms)`);
+  const target = lang === to ? from : to;
+  const out = await translate(text, lang, target);
+  console.log(`[${target}] ${out}   (translate ${Date.now() - t1} ms)`);
 }
