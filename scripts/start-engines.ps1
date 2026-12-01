@@ -35,7 +35,7 @@ $vad = Get-ChildItem $models -Filter 'ggml-silero-*.bin' | Select-Object -First 
 if ($vad) { $whisperExtra += @('--vad', '-vm', "`"$($vad.FullName)`"") } else { Write-Warning 'No voice detector model: run setup-windows.ps1 again. Noise can stall whisper.' }
 $lModel = Find-Model '*.gguf'
 
-Start-Process $whisperExe -ArgumentList @('-m', "`"$wModel`"", '--host', '127.0.0.1', '--port', '8178', '-t', $Threads, '-nt', '-ac', '768') + $whisperExtra
+Start-Process $whisperExe -ArgumentList (@('-m', "`"$wModel`"", '--host', '127.0.0.1', '--port', '8178', '-t', $Threads, '-nt', '-ac', '768') + $whisperExtra)
 Start-Process $llamaExe -ArgumentList @('-m', "`"$lModel`"", '--host', '127.0.0.1', '--port', '8179', '-ngl', '99', '-c', '4096', '--alias', 'local')
 Write-Host "whisper-server: $(Split-Path $wModel -Leaf) on http://127.0.0.1:8178"
 Write-Host "llama-server:   $(Split-Path $lModel -Leaf) on http://127.0.0.1:8179"
