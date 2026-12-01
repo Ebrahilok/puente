@@ -1,0 +1,141 @@
+import { describe, expect, it } from "vitest";
+import { rms, toWhisperPcm, wav } from "../src/audio.js";
+import { LineSink, Ordered, Serial } from "../src/queue.js";
+import { isNoise } from "../src/stt.js";
+import { clean } from "../src/translate.js";
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+describe("audio", () => {
+  it("downmixes 48 kHz stereo to 16 kHz mono", () => {
+    const frames = 4800; // 0.1 s
+    const b = Buffer.alloc(frames * 4);
+    for (let i = 0; i < frames; i++) {
+      b.writeInt16LE(1000, i * 4);
+      b.writeInt16LE(3000, i * 4 + 2);
+    }
+    const out = toWhisperPcm(b);
+    expect(out.length).toBe(1600);
+    expect(out.every((s) => s === 2000)).toBe(true);
+  });
+
+  it("writes a valid WAV header", () => {
+    const w = wav(new Int16Array(16000));
+    expect(w.length).toBe(44 + 32000);
+    expect(w.toString("ascii", 0, 4)).toBe("RIFF");
+    expect(w.readUInt32LE(24)).toBe(16000);
+    expect(w.readUInt32LE(40)).toBe(32000);
+  });
+
+  it("measures level", () => {
+    expect(rms(new Int16Array(100))).toBe(0);
+    expect(rms(new Int16Array(100).fill(16384))).toBeCloseTo(0.5);
+  });
+});
+
+describe("noise filter", () => {
+  it.each(["", "  ", "[Music]", "(risas)", "♪♪", "Thank you for watching!", "Subtítulos realizados por la comunidad de Amara.org", "..."])(
+    "drops %j",
+    (t) => expect(isNoise(t)).toBe(true),
+  );
+  it.each(["Vamos al punto B", "thank you", "push mid now"])("keeps %j", (t) => expect(isNoise(t)).toBe(false));
+});
+
+describe("translation cleanup", () => {
+  it("removes wrappers small models add", () => {
+    expect(clean('"Let\'s go to B"')).toBe("Let's go to B");
+    expect(clean("Translation: hello")).toBe("hello");
+    expect(clean("<think>hmm</think>\nhello")).toBe("hello");
+  });
+});
+
+describe("LineSink", () => {
+  it("joins lines that arrive while a send is in flight", async () => {
+    const sent: string[] = [];
+    let release!: () => void;
+    const sink = new LineSink((m) => {
+      sent.push(m);
+      return sent.length === 1 ? new Promise<void>((r) => (release = r)) : Promise.resolve();
+    });
+    sink.push("a");
+    sink.push("b");
+    sink.push("c");
+    await tick();
+    expect(sent).toEqual(["a"]);
+    release();
+    await tick();
+    await tick();
+    expect(sent).toEqual(["a", "b\nc"]);
+  });
+
+  it("respects the length limit", async () => {
+    const sent: string[] = [];
+    let release!: () => void;
+    const sink = new LineSink((m) => {
+      sent.push(m);
+      return sent.length === 1 ? new Promise<void>((r) => (release = r)) : Promise.resolve();
+    }, undefined, 10);
+    sink.push("first");
+    sink.push("12345");
+    sink.push("67890");
+    sink.push("x".repeat(50));
+    release();
+    for (let i = 0; i < 5; i++) await tick();
+    expect(sent).toEqual(["first", "12345", "67890", "x".repeat(9) + "…"]);
+  });
+
+  it("keeps going after a failed send", async () => {
+    const sent: string[] = [];
+    const errors: unknown[] = [];
+    const sink = new LineSink(async (m) => {
+      if (m === "bad") throw new Error("boom");
+      sent.push(m);
+    }, (e) => errors.push(e));
+    sink.push("bad");
+    sink.push("good");
+    for (let i = 0; i < 5; i++) await tick();
+    expect(sent).toEqual(["good"]);
+    expect(errors).toHaveLength(1);
+  });
+});
+
+describe("Ordered", () => {
+  it("delivers in start order even when later jobs finish first", async () => {
+    const got: number[] = [];
+    const o = new Ordered<number>((v) => got.push(v));
+    const wait = (ms: number, v: number) => () => new Promise<number>((r) => setTimeout(() => r(v), ms));
+    o.run(wait(30, 1));
+    o.run(wait(5, 2));
+    o.run(async () => undefined); // skipped (nothing heard)
+    await o.run(wait(1, 3));
+    expect(got).toEqual([1, 2, 3]);
+  });
+
+  it("a failed job does not block the next ones", async () => {
+    const got: number[] = [];
+    const errs: unknown[] = [];
+    const o = new Ordered<number>((v) => got.push(v), (e) => errs.push(e));
+    o.run(async () => {
+      throw new Error("x");
+    });
+    await o.run(async () => 2);
+    expect(got).toEqual([2]);
+    expect(errs).toHaveLength(1);
+  });
+});
+
+describe("Serial", () => {
+  it("never runs two jobs at once", async () => {
+    const s = new Serial();
+    let running = 0;
+    let max = 0;
+    const job = async () => {
+      running++;
+      max = Math.max(max, running);
+      await new Promise((r) => setTimeout(r, 5));
+      running--;
+    };
+    await Promise.all([s.run(job), s.run(job), s.run(async () => { throw new Error("x"); }).catch(() => {}), s.run(job)]);
+    expect(max).toBe(1);
+  });
+});

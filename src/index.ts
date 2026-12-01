@@ -1,0 +1,175 @@
+import {
+  ChannelType,
+  Client,
+  Events,
+  GatewayIntentBits,
+  MessageFlags,
+  PermissionFlagsBits,
+  REST,
+  Routes,
+  SlashCommandBuilder,
+  type ChatInputCommandInteraction,
+  type TextChannel,
+} from "discord.js";
+import { generateDependencyReport } from "@discordjs/voice";
+import { config } from "./config.js";
+import { LANGUAGES, label } from "./languages.js";
+import { Session, log } from "./session.js";
+import { getLanguage, setLanguage } from "./store.js";
+
+const command = new SlashCommandBuilder()
+  .setName("puente")
+  .setDescription("Live translated captions for voice calls")
+  .setDMPermission(false)
+  .addSubcommand((s) =>
+    s
+      .setName("language")
+      .setDescription("Set the language you speak and read. This also lets the bot transcribe you.")
+      .addStringOption((o) =>
+        o
+          .setName("language")
+          .setDescription("Your language, or Off to stop being transcribed")
+          .setRequired(true)
+          .addChoices(
+            ...Object.keys(LANGUAGES).map((code) => ({ name: label(code), value: code })),
+            { name: "Off (don't transcribe me)", value: "off" },
+          ),
+      ),
+  )
+  .addSubcommand((s) =>
+    s
+      .setName("start")
+      .setDescription("Join your voice channel and post translated captions")
+      .addChannelOption((o) =>
+        o
+          .setName("captions")
+          .setDescription("Text channel for the caption threads (default: this channel)")
+          .addChannelTypes(ChannelType.GuildText),
+      ),
+  )
+  .addSubcommand((s) => s.setName("stop").setDescription("Leave the voice channel"))
+  .addSubcommand((s) => s.setName("status").setDescription("Who is being translated, and into what"));
+
+const sessions = new Map<string, Session>();
+
+const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] });
+
+client.once(Events.ClientReady, async (c) => {
+  log(`logged in as ${c.user.tag}`);
+  const rest = new REST().setToken(config.token);
+  const route = config.guildId
+    ? Routes.applicationGuildCommands(config.clientId, config.guildId)
+    : Routes.applicationCommands(config.clientId);
+  await rest.put(route, { body: [command.toJSON()] });
+  log(`slash commands registered ${config.guildId ? "on one server" : "globally"}`);
+});
+
+client.on(Events.InteractionCreate, async (i) => {
+  if (!i.isChatInputCommand() || i.commandName !== "puente" || !i.inCachedGuild()) return;
+  try {
+    await handle(i);
+  } catch (e) {
+    log("command failed:", e);
+    const content = `Something went wrong: ${e instanceof Error ? e.message : String(e)}`;
+    if (i.deferred || i.replied) await i.editReply(content).catch(() => {});
+    else await i.reply({ content, flags: MessageFlags.Ephemeral }).catch(() => {});
+  }
+});
+
+// End the session when everyone else has left the call.
+client.on(Events.VoiceStateUpdate, (oldState) => {
+  const s = sessions.get(oldState.guild.id);
+  if (s && oldState.channelId === s.voice.id && s.voice.members.filter((m) => !m.user.bot).size === 0) {
+    s.stop();
+  }
+});
+
+async function handle(i: ChatInputCommandInteraction<"cached">): Promise<void> {
+  const sub = i.options.getSubcommand();
+
+  if (sub === "language") {
+    const lang = i.options.getString("language", true);
+    setLanguage(i.guildId, i.user.id, lang === "off" ? null : lang);
+    await i.reply({
+      flags: MessageFlags.Ephemeral,
+      content:
+        lang === "off"
+          ? "Done. The bot won't transcribe you anymore."
+          : `Done. When you talk in a translated call, the bot transcribes you as ${label(lang)}, and your captions are in the ${label(lang)} thread.`,
+    });
+    return;
+  }
+
+  if (sub === "stop") {
+    const s = sessions.get(i.guildId);
+    s?.stop();
+    await i.reply({ content: s ? "Left the call. 👋" : "I'm not in a call.", flags: MessageFlags.Ephemeral });
+    return;
+  }
+
+  if (sub === "status") {
+    const s = sessions.get(i.guildId);
+    if (!s) {
+      await i.reply({ content: "I'm not in a call. Use `/puente start`.", flags: MessageFlags.Ephemeral });
+      return;
+    }
+    const lines = s.voice.members
+      .filter((m) => !m.user.bot)
+      .map((m) => {
+        const l = getLanguage(i.guildId, m.id);
+        return `- ${m.displayName}: ${l ? label(l) : "not transcribed (no `/puente language` set)"}`;
+      });
+    await i.reply({ content: `In **${s.voice.name}**, captions in ${s.text}:\n${lines.join("\n")}`, flags: MessageFlags.Ephemeral });
+    return;
+  }
+
+  // start
+  const voice = i.member.voice.channel;
+  if (!voice) {
+    await i.reply({ content: "Join a voice channel first.", flags: MessageFlags.Ephemeral });
+    return;
+  }
+  const text = (i.options.getChannel("captions") ?? i.channel) as TextChannel | null;
+  if (!text || text.type !== ChannelType.GuildText) {
+    await i.reply({ content: "Pick a normal text channel for the captions with the `captions` option.", flags: MessageFlags.Ephemeral });
+    return;
+  }
+  const me = i.guild.members.me!;
+  const missing = [
+    [voice.permissionsFor(me).has(PermissionFlagsBits.Connect), `Connect in ${voice}`],
+    [text.permissionsFor(me).has(PermissionFlagsBits.CreatePublicThreads), `Create Public Threads in ${text}`],
+    [text.permissionsFor(me).has(PermissionFlagsBits.SendMessagesInThreads), `Send Messages in Threads in ${text}`],
+  ].filter(([ok]) => !ok);
+  if (missing.length) {
+    await i.reply({ content: `I'm missing permissions: ${missing.map(([, p]) => p).join(", ")}.`, flags: MessageFlags.Ephemeral });
+    return;
+  }
+
+  await i.deferReply();
+  sessions.get(i.guildId)?.stop();
+  const session = new Session(i.guild, voice, text, () => {
+    if (sessions.get(i.guildId) === session) sessions.delete(i.guildId);
+  });
+  sessions.set(i.guildId, session);
+  await session.ready();
+
+  const missingLang = voice.members.filter((m) => !m.user.bot && !getLanguage(i.guildId, m.id)).map((m) => m.displayName);
+  await i.editReply(
+    `🎙️ **Translating ${voice}.** Captions go to one thread per language in ${text}.\n` +
+      `Only people who ran \`/puente language\` are transcribed. Audio isn't saved: it goes to the speech and translation servers and is then discarded.` +
+      (missingLang.length ? `\nNot transcribed yet: ${missingLang.join(", ")}. Run \`/puente language\` to join in.` : ""),
+  );
+}
+
+if (!config.token || !config.clientId) {
+  console.error("Set DISCORD_TOKEN and DISCORD_CLIENT_ID (copy .env.example to .env).");
+  process.exit(1);
+}
+log("\n" + generateDependencyReport());
+for (const sig of ["SIGINT", "SIGTERM"] as const) {
+  process.on(sig, () => {
+    for (const s of sessions.values()) s.stop();
+    void client.destroy().finally(() => process.exit(0));
+  });
+}
+await client.login(config.token);
