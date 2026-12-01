@@ -13,7 +13,8 @@ $root = Split-Path $PSScriptRoot -Parent
 $models = Join-Path $root 'models'
 
 function Find-Exe($name) {
-    $f = Get-ChildItem (Join-Path $root 'engines') -Recurse -Filter $name | Select-Object -First 1
+    # Prefer the GPU (Vulkan) build when it is there: ~1.3 s per phrase instead of 2-12 s on a busy CPU.
+    $f = Get-ChildItem (Join-Path $root 'engines') -Recurse -Filter $name | Sort-Object { $_.FullName -notmatch 'vulkan' } | Select-Object -First 1
     if (-not $f) { throw "$name not found: run scripts\setup-windows.ps1 first" }
     $f.FullName
 }

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { rms, toWhisperPcm, wav } from "../src/audio.js";
 import { LineSink, Ordered, Serial } from "../src/queue.js";
 import { isNoise, pickLanguage } from "../src/stt.js";
-import { clean } from "../src/translate.js";
+import { clean, notesFor, passThrough, tooLong } from "../src/translate.js";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -153,5 +153,22 @@ describe("pickLanguage", () => {
   it("works with no expected languages or no probabilities", () => {
     expect(pickLanguage({ de: 0.4 }, [])).toBe("de");
     expect(pickLanguage({}, ["en"])).toBe("en");
+  });
+});
+
+describe("translation guards", () => {
+  it("passes laughter through untranslated", () => {
+    for (const t of ["jaja", "jajaja", "JAJAJ", "jeje", "haha", "lol", "xD", "lmao"]) expect(passThrough(t)).toBe(true);
+    for (const t of ["eso", "no", "jalo", "hola"]) expect(passThrough(t)).toBe(false);
+  });
+  it("rejects translations far longer than the source", () => {
+    expect(tooLong("eso", "No mames, wey, ¿qué pedo? Estaba jugando y nos cayeron esos mancos.")).toBe(true);
+    expect(tooLong("No mames wey", "No way dude")).toBe(false);
+  });
+  it("uses source notes only from that language and style notes only into it", () => {
+    const env = { NOTES_FROM_ES: "glossary", NOTES_TO_ES: "Mexican Spanish" };
+    expect(notesFor("es", "en", env)).toEqual(["About the speaker: glossary"]);
+    expect(notesFor("en", "es", env)).toEqual(["How to write the translation: Mexican Spanish"]);
+    expect(notesFor("en", "fr", env)).toEqual([]);
   });
 });

@@ -1,6 +1,7 @@
 # Downloads the local engines and models into engines\ and models\ (both git-ignored).
 #   powershell -ExecutionPolicy Bypass -File scripts\setup-windows.ps1 [-Whisper small|turbo] [-Llm gemma|qwen] [-Gpu vulkan|cuda|cpu]
-# whisper.cpp: the official Windows builds are CPU or CUDA (NVIDIA). llama.cpp: Vulkan works on AMD, NVIDIA and Intel.
+# whisper.cpp: official builds are CPU or CUDA (NVIDIA) only, so for Vulkan (AMD, Intel, NVIDIA) we use the build from
+# AMD's Lemonade project (github.com/lemonade-sdk/whisper.cpp-rocm). llama.cpp: official Vulkan build.
 param(
     [ValidateSet('small', 'turbo')] [string]$Whisper = 'small',
     [ValidateSet('gemma', 'qwen')] [string]$Llm = 'gemma',
@@ -40,8 +41,11 @@ function Install-File($url, $path) {
 }
 
 Write-Host 'whisper.cpp (speech to text)'
-$wPattern = if ($Gpu -eq 'cuda') { '^whisper-bin-win-cuda-12.*-x64\.zip$' } else { '^whisper-bin-x64\.zip$' }
-Install-Zip (Get-ReleaseAsset 'ggml-org/whisper.cpp' $wPattern) (Join-Path $engines 'whisper')
+switch ($Gpu) {
+    'vulkan' { Install-Zip (Get-ReleaseAsset 'lemonade-sdk/whisper.cpp-rocm' '^whisper-v[\d.]+-windows-vulkan-x64\.zip$') (Join-Path $engines 'whisper-vulkan') }
+    'cuda'   { Install-Zip (Get-ReleaseAsset 'ggml-org/whisper.cpp' '^whisper-bin-win-cuda-12.*-x64\.zip$') (Join-Path $engines 'whisper') }
+    'cpu'    { Install-Zip (Get-ReleaseAsset 'ggml-org/whisper.cpp' '^whisper-bin-x64\.zip$') (Join-Path $engines 'whisper') }
+}
 
 Write-Host 'llama.cpp (translation)'
 $lPattern = switch ($Gpu) { 'vulkan' { '^llama-b\d+-bin-win-vulkan-x64\.zip$' } 'cuda' { '^llama-b\d+-bin-win-cuda-12.*-x64\.zip$' } 'cpu' { '^llama-b\d+-bin-win-cpu-x64\.zip$' } }
